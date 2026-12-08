@@ -3,7 +3,7 @@ module github.com/gi8lino/garage-bootstrap
 go 1.27.2
 
 require (
-	github.com/containeroo/appkit v0.12.0
+	github.com/containeroo/appkit v0.13.0
 	github.com/containeroo/httpkit v0.3.0
 	github.com/containeroo/tinyflags v0.15.0
 	github.com/stretchr/testify v1.12.1
