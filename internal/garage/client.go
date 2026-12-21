@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/containeroo/tinyflags"
 )
 
 const apiPrefix = "/v2/"
@@ -19,7 +21,7 @@ const apiPrefix = "/v2/"
 // Client calls Garage's v2.4.1 Admin API.
 type Client struct {
 	baseURL *url.URL
-	token   string
+	token   tinyflags.Secret
 	http    *http.Client
 }
 
@@ -47,7 +49,7 @@ func (e *APIError) Retryable() bool {
 }
 
 // NewClient creates a client from a URL already validated by flags.Parse.
-func NewClient(baseURL *url.URL, token string, timeout time.Duration) *Client {
+func NewClient(baseURL *url.URL, token tinyflags.Secret, timeout time.Duration) *Client {
 	base := *baseURL
 	base.Path = strings.TrimRight(base.Path, "/") + "/"
 	return &Client{
@@ -355,8 +357,8 @@ func (c *Client) request(ctx context.Context, method string, endpoint *url.URL, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if !c.token.IsZero() {
+		req.Header.Set("Authorization", "Bearer "+c.token.Reveal())
 	}
 
 	response, err := c.http.Do(req)

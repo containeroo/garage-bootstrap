@@ -17,7 +17,7 @@ type Flags struct {
 	// ConfigPath is the YAML configuration path.
 	ConfigPath string
 	// AdminToken authenticates Admin API requests.
-	AdminToken string
+	AdminToken tinyflags.Secret
 	// RequestTimeout bounds an Admin API request.
 	RequestTimeout time.Duration
 	// ListenAddress is the address for the health HTTP server.
@@ -43,7 +43,7 @@ func Parse(args []string, version string) (flags Flags, err error) {
 		Required().
 		Value()
 
-	tf.StringVar(&flags.AdminToken, "admin-token", "", "Garage Admin API bearer token").
+	tf.SecretVar(&flags.AdminToken, "admin-token", tinyflags.Secret{}, "Garage Admin API bearer token").
 		Value()
 
 	tf.DurationVar(&flags.RequestTimeout, "request-timeout", 10*time.Second, "timeout for one Admin API request").
