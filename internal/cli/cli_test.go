@@ -67,3 +67,12 @@ func TestParse(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestAdminTokenEnvironment(t *testing.T) {
+	t.Setenv("GARAGE_BOOTSTRAP__ADMIN_TOKEN", "private-token")
+
+	flags, err := Parse([]string{"--config", "bootstrap.yaml", "--admin-url", "https://garage.example"}, "test")
+	require.NoError(t, err)
+	assert.Equal(t, "private-token", flags.AdminToken.Reveal())
+	assert.Equal(t, "[REDACTED]", flags.AdminToken.String())
+}

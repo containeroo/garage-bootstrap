@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containeroo/tinyflags"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +32,7 @@ func TestClientUsesAdminAPIAndBearerToken(t *testing.T) {
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
 
-		client := NewClient(adminURL, "token", time.Second)
+		client := NewClient(adminURL, tinyflags.NewSecret("token"), time.Second)
 		bucket, err := client.GetBucket(context.Background(), "backups")
 
 		require.NoError(t, err)
@@ -45,6 +46,7 @@ func TestClientUsesAdminAPIAndBearerToken(t *testing.T) {
 		t.Parallel()
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Empty(t, r.Header.Get("Authorization"))
 			assert.Equal(t, "/v2/UpdateKey", r.URL.Path)
 			assert.Equal(t, "key-id", r.URL.Query().Get("id"))
 
@@ -57,7 +59,7 @@ func TestClientUsesAdminAPIAndBearerToken(t *testing.T) {
 
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
-		client := NewClient(adminURL, "", time.Second)
+		client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 		require.NoError(t, client.UpdateKey(context.Background(), "key-id", "backup", true))
 	})
@@ -179,7 +181,7 @@ func TestClientCreateKeyDoesNotIgnoreNotFound(t *testing.T) {
 
 	adminURL, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	client := NewClient(adminURL, "", time.Second)
+	client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 	_, err = client.CreateKey(context.Background(), "key")
 	var apiErr *APIError
@@ -201,7 +203,7 @@ func TestClientRequestReturnsRawHTTPResponse(t *testing.T) {
 
 	adminURL, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	client := NewClient(adminURL, "token", time.Second)
+	client := NewClient(adminURL, tinyflags.NewSecret("token"), time.Second)
 
 	status, body, err := client.get(context.Background(), client.endpoint("ListKeys", nil))
 	require.NoError(t, err)
@@ -223,7 +225,7 @@ func TestClientSuccessStatusesAndJSONDecoding(t *testing.T) {
 
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
-		client := NewClient(adminURL, "", time.Second)
+		client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 		key, err := client.GetKey(context.Background(), "key-id")
 		assert.Nil(t, key)
@@ -246,7 +248,7 @@ func TestClientSuccessStatusesAndJSONDecoding(t *testing.T) {
 
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
-		client := NewClient(adminURL, "", time.Second)
+		client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 		bucket, err := client.CreateBucket(context.Background(), "backups")
 		require.NoError(t, err)
@@ -264,7 +266,7 @@ func TestClientSuccessStatusesAndJSONDecoding(t *testing.T) {
 
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
-		client := NewClient(adminURL, "", time.Second)
+		client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 		require.NoError(t, client.UpdateKey(context.Background(), "id", "name", true))
 	})
@@ -279,7 +281,7 @@ func TestClientSuccessStatusesAndJSONDecoding(t *testing.T) {
 
 		adminURL, err := url.Parse(server.URL)
 		require.NoError(t, err)
-		client := NewClient(adminURL, "", time.Second)
+		client := NewClient(adminURL, tinyflags.Secret{}, time.Second)
 
 		keys, err := client.ListKeys(context.Background())
 		assert.Nil(t, keys)
@@ -356,7 +358,7 @@ func statusClient(t *testing.T, method, path string, status int) *Client {
 	adminURL, err := url.Parse(server.URL)
 	require.NoError(t, err)
 
-	return NewClient(adminURL, "", time.Second)
+	return NewClient(adminURL, tinyflags.Secret{}, time.Second)
 }
 
 // assertAPIError checks the HTTP status, endpoint, and retry classification.
