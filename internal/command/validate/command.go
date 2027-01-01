@@ -16,7 +16,7 @@ func Register(root *tinyflags.Command, path *string, stdout io.Writer) {
 	cmd := root.Command("validate", "Check the configuration without connecting to Garage.")
 	cmd.NoPositional()
 
-	cmd.Run(func(context.Context) error {
+	cmd.RunFunc(func(context.Context) error {
 		if _, err := config.Load(*path); err != nil {
 			return err
 		}

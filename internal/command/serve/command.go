@@ -23,7 +23,7 @@ func Register(root *tinyflags.Command, path *string, logger *slog.Logger) {
 	admin := appflags.RegisterAdmin(cmd)
 	address := registerListenAddress(cmd)
 
-	cmd.Run(func(ctx context.Context) error {
+	cmd.RunFunc(func(ctx context.Context) error {
 		if err := app.Reconcile(ctx, *path, admin, logger.With("command", cmd.Name()), reconcile.Apply); err != nil {
 			return err
 		}

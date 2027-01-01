@@ -19,7 +19,7 @@ func Register(root *tinyflags.Command, path *string, logger *slog.Logger) {
 
 	admin := appflags.RegisterAdmin(cmd)
 
-	cmd.Run(func(ctx context.Context) error {
+	cmd.RunFunc(func(ctx context.Context) error {
 		return app.Reconcile(ctx, *path, admin, logger.With("command", cmd.Name()), reconcile.Apply)
 	})
 }
