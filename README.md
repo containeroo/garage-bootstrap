@@ -1,10 +1,26 @@
 # garage-bootstrap
 
-`garage-bootstrap` creates Garage access keys and buckets and grants their permissions through the Garage Admin API. It reconciles once at startup, then serves `GET /healthz` until shutdown. Restart it to apply configuration changes. It never deletes or revokes Garage state.
+`garage-bootstrap` creates Garage access keys and buckets and grants bucket permissions from YAML. Removing a declaration leaves existing resources and permissions in Garage.
+
+## Commands
+
+| Command    | Behavior                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------- |
+| `serve`    | Apply the configuration at startup, then serve `GET /healthz` until shutdown. Restart to apply changes. |
+| `apply`    | Apply the configuration and exit. Use this for scripts and Kubernetes Jobs.                             |
+| `plan`     | Read the current state from Garage, log proposed changes, and exit without writing.                     |
+| `validate` | Check YAML and policy references locally without contacting Garage.                                     |
+
+```sh
+garage-bootstrap validate --config=bootstrap.yaml
+garage-bootstrap plan --config=bootstrap.yaml --admin-url=http://garage-admin:3903
+garage-bootstrap apply --config=bootstrap.yaml --admin-url=http://garage-admin:3903
+garage-bootstrap serve --config=bootstrap.yaml --admin-url=http://garage-admin:3903
+```
 
 ## Configuration
 
-Garage-bootstrap can be configured using command-line flags or environment variables. Environment variables use the `GARAGE_BOOTSTRAP_` prefix.
+Every command requires `--config`. Only `serve` accepts `--listen-address`. The three commands that contact Garage require `--admin-url` and accept `--admin-token` and `--request-timeout`.
 
 | Flag                | Environment variable                | Default          |
 | ------------------- | ----------------------------------- | ---------------- |
@@ -13,13 +29,8 @@ Garage-bootstrap can be configured using command-line flags or environment varia
 | `--admin-token`     | `GARAGE_BOOTSTRAP__ADMIN_TOKEN`     | Empty            |
 | `--request-timeout` | `GARAGE_BOOTSTRAP__REQUEST_TIMEOUT` | `10s`            |
 | `--listen-address`  | `GARAGE_BOOTSTRAP__LISTEN_ADDRESS`  | `127.0.0.1:8080` |
-| `--dry-run`         | `GARAGE_BOOTSTRAP__DRY_RUN`         | `false`          |
 
-The `--admin-url` points to Garage's **Admin API**, not the S3 endpoint. Pass the Admin token through an environment variable or secret, rather than putting it on a command line.
-
-```sh
-garage-bootstrap --admin-url=http://garage-admin:3903 --config=bootstrap.yaml
-```
+Point `--admin-url` at the Garage Admin API. Use `GARAGE_BOOTSTRAP__ADMIN_TOKEN` to keep the token out of command-line arguments.
 
 ### Bootstrap YAML
 

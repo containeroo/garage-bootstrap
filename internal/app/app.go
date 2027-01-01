@@ -1,57 +1,38 @@
-// Package app wires process configuration to the Garage reconciler.
+// Package app runs the reconciliation shared by serve, apply, and plan.
 package app
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"log/slog"
+	"net/url"
+	"time"
 
-	appkitlogging "github.com/containeroo/appkit/logging"
-	"github.com/containeroo/httpkit/grace"
 	"github.com/containeroo/tinyflags"
 
-	"github.com/gi8lino/garage-bootstrap/internal/cli"
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
 	"github.com/gi8lino/garage-bootstrap/internal/reconcile"
-	"github.com/gi8lino/garage-bootstrap/internal/server"
 )
 
-// Run reconciles Garage once, then serves health checks until shutdown.
-func Run(
-	ctx context.Context,
-	version string,
-	args []string,
-	stdout, stderr io.Writer,
-) error {
-	flags, err := cli.Parse(args, version)
-	if err != nil {
-		if tinyflags.IsHelpRequested(err) || tinyflags.IsVersionRequested(err) {
-			_, _ = fmt.Fprint(stdout, err)
-			return nil
-		}
-		fmt.Fprintln(stderr, err) // nolint:errcheck
-		return err
-	}
+// Admin holds the connection settings for the Garage Admin API.
+type Admin struct {
+	// AdminURL points to the Admin API.
+	AdminURL *url.URL
+	// AdminToken authenticates requests.
+	AdminToken tinyflags.Secret
+	// RequestTimeout bounds each HTTP request.
+	RequestTimeout time.Duration
+}
 
-	logger := appkitlogging.Setup(appkitlogging.LogFormatJSON, false, stderr)
+// Reconcile loads the configuration and applies or previews the requested changes.
+func Reconcile(ctx context.Context, path string, flags *Admin, logger *slog.Logger, dryRun bool) error {
 	setupLogger := logger.With("component", "setup")
-	setupLogger.Info(
-		"starting garage bootstrap",
-		"version", version,
-		"config", flags.ConfigPath,
-		"admin_scheme", flags.AdminURL.Scheme,
-		"admin_host", flags.AdminURL.Host,
-		"dry_run", flags.DryRun,
-	)
+	setupLogger.Info("starting garage bootstrap", "config", path)
 
-	setupLogger.Info("loading configuration", "path", flags.ConfigPath)
-	cfg, err := config.Load(flags.ConfigPath)
+	cfg, err := config.Load(path)
 	if err != nil {
-		setupLogger.Error("failed to load configuration", "error", err)
 		return err
 	}
-
 	setupLogger.Info(
 		"configuration loaded",
 		"users", len(cfg.Users),
@@ -61,30 +42,23 @@ func Run(
 
 	client := garage.NewClient(flags.AdminURL, flags.AdminToken, flags.RequestTimeout)
 
-	// Use one process-lifetime context for reconciliation and graceful shutdown.
-	ctx, stop := grace.SignalContext(ctx)
-	defer stop()
+	setupLogger.Info("starting reconciliation",
+		"admin_scheme", flags.AdminURL.Scheme,
+		"admin_host", flags.AdminURL.Host,
+	)
 
 	reconciler := reconcile.Reconciler{
 		API:    client,
 		Config: cfg,
 		Logger: logger,
-		DryRun: flags.DryRun,
+		DryRun: dryRun,
 	}
-	setupLogger.Info("starting reconciliation")
+
 	if err := reconciler.Run(ctx); err != nil {
-		setupLogger.Error("failed to reconcile configuration", "error", err)
 		return err
 	}
 
 	logger.Info("reconciliation complete")
-
-	// Expose health checks only after reconciliation succeeds.
-	handler := server.ManagementHandler()
-	if err := grace.Run(ctx, flags.ListenAddress, handler, logger); err != nil {
-		setupLogger.Error("failed to serve management API", "error", err)
-		return err
-	}
 
 	return nil
 }

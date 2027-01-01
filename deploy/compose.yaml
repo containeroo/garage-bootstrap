@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     user: "${LOCAL_UID:?Set LOCAL_UID in .env}"
     command:
+      - serve
       - --admin-url=http://host.docker.internal:3903
       - --config=/config/bootstrap.yaml
     environment:

@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/gi8lino/garage-bootstrap/internal/app"
+	"github.com/gi8lino/garage-bootstrap/internal/cli"
 )
 
 var (
@@ -17,7 +17,7 @@ var (
 
 // main exits with a nonzero status when bootstrap fails.
 func main() {
-	if err := app.Run(
+	if err := cli.Run(
 		context.Background(),
 		Version,
 		os.Args[1:],

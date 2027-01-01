@@ -27,7 +27,7 @@ download: ## Download Go dependencies.
 
 .PHONY: run
 run: ## Run garage-bootstrap against a local Garage instance.
-	go run ./cmd/garage-bootstrap \
+	go run ./cmd/garage-bootstrap serve \
 		--admin-url="$(ADMIN_URL)" \
 		--config="$(CONFIG)" \
 		--listen-address="127.0.0.1:8080" \

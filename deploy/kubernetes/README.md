@@ -19,6 +19,12 @@ kubectl -n garage rollout status deployment/garage-bootstrap
 
 `secret.yaml` is gitignored. Never commit real credentials. Use a dedicated, scoped Garage Admin token, and pin the image to a release or digest in your own deployment.
 
+## Running as a Job
+
+For a Job, replace `serve` with `apply` in the container arguments, omit the HTTP probes, and set the Pod restart policy to `Never`. The process exits with status 0 on success and 1 on configuration errors or permanent API failures. Transient failures still retry. Set the Job’s `spec.activeDeadlineSeconds` to bound the total runtime.
+
+Keep the Deployment and use `serve` if you use Reloader to apply Secret changes. A completed Job requires a new run to pick up changes.
+
 ## Configuration changes
 
 If [Stakater Reloader](https://github.com/stakater/Reloader) is installed, it restarts the Deployment when the `garage-bootstrap` Secret changes:
