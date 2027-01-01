@@ -27,6 +27,7 @@ func NextInterval(mode Mode, base time.Duration, attempt int, limit time.Duratio
 
 	interval := base
 	for range attempt - 1 {
+		// Check before doubling to avoid overflowing into a negative delay.
 		if interval > time.Duration(math.MaxInt64)/2 {
 			return capInterval(time.Duration(math.MaxInt64), limit)
 		}

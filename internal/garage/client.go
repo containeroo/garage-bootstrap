@@ -16,7 +16,11 @@ import (
 	"github.com/containeroo/tinyflags"
 )
 
+// apiPrefix selects the Garage Admin API version.
 const apiPrefix = "/v2/"
+
+// maxResponseBytes bounds the response buffered for each request.
+const maxResponseBytes = 1 << 20
 
 // Client calls Garage's v2.4.1 Admin API.
 type Client struct {
@@ -29,7 +33,7 @@ type Client struct {
 type APIError struct {
 	// Endpoint is the failed API path.
 	Endpoint string
-	// Status is the HTTP status.
+	// Status is zero when the request failed before receiving an HTTP response.
 	Status int
 	// Message is a safe error detail.
 	Message string
@@ -45,10 +49,10 @@ func (e *APIError) Error() string {
 
 // Retryable reports whether retrying this error can be useful.
 func (e *APIError) Retryable() bool {
-	return e.Status == 0 || e.Status == http.StatusTooManyRequests || e.Status >= 500
+	return e.Status == 0 || e.Status == http.StatusTooManyRequests || e.Status >= http.StatusInternalServerError
 }
 
-// NewClient creates a client from a URL already validated by flags.Parse.
+// NewClient creates a client from a URL already validated by cli.Parse.
 func NewClient(baseURL *url.URL, token tinyflags.Secret, timeout time.Duration) *Client {
 	base := *baseURL
 	base.Path = strings.TrimRight(base.Path, "/") + "/"
@@ -119,9 +123,11 @@ func (c *Client) GetKey(ctx context.Context, id string) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if status == http.StatusNotFound {
 		return nil, nil
 	}
+
 	if status != http.StatusOK {
 		return nil, unexpectedStatus(endpoint, status)
 	}
@@ -157,16 +163,8 @@ func (c *Client) ImportKey(ctx context.Context, id, secret, name string) (*Key, 
 	endpoint := c.endpoint("ImportKey", nil)
 	body := importKeyRequest{AccessKeyID: id, SecretAccessKey: secret, Name: name}
 
-	status, data, err := c.post(ctx, endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return nil, unexpectedStatus(endpoint, status)
-	}
-
 	var key Key
-	if err := decodeResponse(endpoint, data, &key); err != nil {
+	if err := c.post(ctx, endpoint, body, &key); err != nil {
 		return nil, err
 	}
 	return &key, nil
@@ -177,16 +175,8 @@ func (c *Client) CreateKey(ctx context.Context, name string) (*Key, error) {
 	endpoint := c.endpoint("CreateKey", nil)
 	body := createKeyRequest{Name: name}
 
-	status, data, err := c.post(ctx, endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return nil, unexpectedStatus(endpoint, status)
-	}
-
 	var key Key
-	if err := decodeResponse(endpoint, data, &key); err != nil {
+	if err := c.post(ctx, endpoint, body, &key); err != nil {
 		return nil, err
 	}
 	return &key, nil
@@ -200,14 +190,7 @@ func (c *Client) UpdateKey(ctx context.Context, id, name string, allowCreateBuck
 		Allow: KeyPermissions{CreateBucket: allowCreateBucket},
 	}
 
-	status, _, err := c.post(ctx, endpoint, body)
-	if err != nil {
-		return err
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return unexpectedStatus(endpoint, status)
-	}
-	return nil
+	return c.post(ctx, endpoint, body, nil)
 }
 
 // importKeyRequest is an ImportKey request.
@@ -238,9 +221,11 @@ func (c *Client) GetBucket(ctx context.Context, alias string) (*Bucket, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if status == http.StatusNotFound {
 		return nil, nil
 	}
+
 	if status != http.StatusOK {
 		return nil, unexpectedStatus(endpoint, status)
 	}
@@ -257,16 +242,8 @@ func (c *Client) CreateBucket(ctx context.Context, alias string) (*Bucket, error
 	endpoint := c.endpoint("CreateBucket", nil)
 	body := createBucketRequest{GlobalAlias: alias}
 
-	status, data, err := c.post(ctx, endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return nil, unexpectedStatus(endpoint, status)
-	}
-
 	var bucket Bucket
-	if err := decodeResponse(endpoint, data, &bucket); err != nil {
+	if err := c.post(ctx, endpoint, body, &bucket); err != nil {
 		return nil, err
 	}
 	return &bucket, nil
@@ -277,14 +254,7 @@ func (c *Client) AllowBucketKey(ctx context.Context, bucketID, keyID string, per
 	endpoint := c.endpoint("AllowBucketKey", nil)
 	body := permissionRequest(bucketID, keyID, permissions)
 
-	status, _, err := c.post(ctx, endpoint, body)
-	if err != nil {
-		return err
-	}
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return unexpectedStatus(endpoint, status)
-	}
-	return nil
+	return c.post(ctx, endpoint, body, nil)
 }
 
 // createBucketRequest is a CreateBucket request.
@@ -294,7 +264,11 @@ type createBucketRequest struct {
 
 // permissionRequest builds a permission request.
 func permissionRequest(bucketID, keyID string, permissions Permissions) bucketKeyRequest {
-	return bucketKeyRequest{BucketID: bucketID, AccessKeyID: keyID, Permissions: permissions}
+	return bucketKeyRequest{
+		BucketID:    bucketID,
+		AccessKeyID: keyID,
+		Permissions: permissions,
+	}
 }
 
 // bucketKeyRequest changes bucket key permissions.
@@ -316,9 +290,18 @@ func (c *Client) get(ctx context.Context, endpoint *url.URL) (int, []byte, error
 	return c.request(ctx, http.MethodGet, endpoint, nil)
 }
 
-// post performs an Admin API POST.
-func (c *Client) post(ctx context.Context, endpoint *url.URL, body any) (int, []byte, error) {
-	return c.request(ctx, http.MethodPost, endpoint, body)
+// post accepts any 2xx response and decodes its body when out is provided.
+func (c *Client) post(ctx context.Context, endpoint *url.URL, body, out any) error {
+	status, data, err := c.request(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return err
+	}
+
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return unexpectedStatus(endpoint, status)
+	}
+
+	return decodeResponse(endpoint, data, out)
 }
 
 // unexpectedStatus reports an HTTP status not accepted by an API operation.
@@ -335,6 +318,7 @@ func decodeResponse(endpoint *url.URL, data []byte, out any) error {
 	if out == nil || len(data) == 0 {
 		return nil
 	}
+
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("decode %s response: %w", endpoint.Path, err)
 	}
@@ -357,6 +341,7 @@ func (c *Client) request(ctx context.Context, method string, endpoint *url.URL, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+
 	if !c.token.IsZero() {
 		req.Header.Set("Authorization", "Bearer "+c.token.Reveal())
 	}
@@ -367,10 +352,11 @@ func (c *Client) request(ctx context.Context, method string, endpoint *url.URL, 
 	}
 	defer response.Body.Close() // nolint:errcheck
 
-	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
 	if err != nil {
 		return response.StatusCode, nil, fmt.Errorf("read %s response: %w", endpoint.Path, err)
 	}
+
 	return response.StatusCode, data, nil
 }
 
@@ -379,9 +365,11 @@ func encodeBody(endpoint *url.URL, body any) ([]byte, error) {
 	if body == nil {
 		return nil, nil
 	}
+
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s request: %w", endpoint.Path, err)
 	}
+
 	return payload, nil
 }

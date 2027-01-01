@@ -9,10 +9,13 @@ import (
 )
 
 var (
+	// Version is the release tag supplied at build time.
 	Version string = "dev"
-	Commit  string = "none"
+	// Commit identifies the source revision used for the build.
+	Commit string = "none"
 )
 
+// main exits with a nonzero status when bootstrap fails.
 func main() {
 	if err := app.Run(
 		context.Background(),

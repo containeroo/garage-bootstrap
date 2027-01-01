@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/gi8lino/garage-bootstrap/internal/config"
@@ -399,5 +400,41 @@ func TestRun(t *testing.T) {
 		assert.Zero(t, api.imported)
 		assert.Empty(t, api.buckets)
 		assert.Empty(t, api.permissions)
+	})
+}
+
+func TestRetryVoid(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retries a transient failure with the same input", func(t *testing.T) {
+		t.Parallel()
+
+		attempts := 0
+		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), "update key", "key-id", func(_ context.Context, id string) error {
+			attempts++
+			assert.Equal(t, "key-id", id)
+			if attempts == 1 {
+				return &garage.APIError{Status: http.StatusServiceUnavailable}
+			}
+			return nil
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, 2, attempts)
+	})
+
+	t.Run("wraps a permanent failure without retrying", func(t *testing.T) {
+		t.Parallel()
+
+		attempts := 0
+		failure := &garage.APIError{Status: http.StatusForbidden}
+		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), "update key", "key-id", func(_ context.Context, _ string) error {
+			attempts++
+			require.Equal(t, 1, attempts)
+			return failure
+		})
+
+		require.ErrorIs(t, err, failure)
+		assert.ErrorContains(t, err, "update key:")
 	})
 }

@@ -67,27 +67,25 @@ func (r Reconciler) Run(ctx context.Context) error {
 		return errors.New("reconciler logger is required")
 	}
 
-	logger := r.Logger
-
-	keys, err := r.ensureKeys(ctx, logger)
+	keys, err := r.ensureKeys(ctx)
 	if err != nil {
 		return err
 	}
 
-	buckets, err := r.ensureBuckets(ctx, logger)
+	buckets, err := r.ensureBuckets(ctx)
 	if err != nil {
 		return err
 	}
 
-	return r.ensureGrants(ctx, keys, buckets, logger)
+	return r.ensureGrants(ctx, keys, buckets)
 }
 
 // ensureKeys reconciles configured keys.
-func (r Reconciler) ensureKeys(ctx context.Context, logger *slog.Logger) (map[string]*garage.Key, error) {
+func (r Reconciler) ensureKeys(ctx context.Context) (map[string]*garage.Key, error) {
 	keys := make(map[string]*garage.Key, len(r.Config.Users))
 
 	for _, declaration := range r.Config.Users {
-		key, err := r.ensureKey(ctx, declaration, logger)
+		key, err := r.ensureKey(ctx, declaration)
 		if err != nil {
 			return nil, fmt.Errorf("reconcile key %q: %w", declaration.KeyName(), err)
 		}
@@ -98,12 +96,12 @@ func (r Reconciler) ensureKeys(ctx context.Context, logger *slog.Logger) (map[st
 }
 
 // ensureBuckets reconciles configured buckets.
-func (r Reconciler) ensureBuckets(ctx context.Context, logger *slog.Logger) (map[string]*garage.Bucket, error) {
+func (r Reconciler) ensureBuckets(ctx context.Context) (map[string]*garage.Bucket, error) {
 	declarations := r.Config.Buckets()
 	buckets := make(map[string]*garage.Bucket, len(declarations))
 
 	for _, declaration := range declarations {
-		bucket, err := r.ensureBucket(ctx, declaration, logger)
+		bucket, err := r.ensureBucket(ctx, declaration)
 		if err != nil {
 			return nil, fmt.Errorf("reconcile bucket %q: %w", declaration, err)
 		}
@@ -118,10 +116,11 @@ func (r Reconciler) ensureGrants(
 	ctx context.Context,
 	keys map[string]*garage.Key,
 	buckets map[string]*garage.Bucket,
-	logger *slog.Logger,
 ) error {
 	for _, declaration := range r.Config.Grants() {
-		if err := r.ensureGrant(ctx, buckets[declaration.Bucket], keys[declaration.User], declaration, logger); err != nil {
+		bucket := buckets[declaration.Bucket]
+		key := keys[declaration.User]
+		if err := r.ensureGrant(ctx, bucket, key, declaration); err != nil {
 			return fmt.Errorf("reconcile grant %q/%q: %w", declaration.Bucket, declaration.User, err)
 		}
 	}
@@ -132,30 +131,32 @@ func (r Reconciler) ensureGrants(
 func (r Reconciler) ensureKey(
 	ctx context.Context,
 	declaration config.User,
-	logger *slog.Logger,
 ) (*garage.Key, error) {
 	key, err := r.findKey(ctx, declaration)
 	if err != nil {
 		return nil, err
 	}
+
 	if key != nil && keyMatchesDeclaration(key, declaration) {
-		logger.Info(
+		r.Logger.Info(
 			"skipping access key",
 			"name", declaration.KeyName(),
 			"reason", "already up to date",
 		)
 		return key, nil
 	}
+
 	if key == nil {
 		if r.DryRun {
-			return r.missingKey(declaration, logger), nil
+			return r.missingKey(declaration), nil
 		}
-		key, err = r.createKey(ctx, declaration, logger)
+		key, err = r.createKey(ctx, declaration)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return r.updateKey(ctx, key, declaration, logger)
+
+	return r.updateKey(ctx, key, declaration)
 }
 
 // findKey finds a configured key.
@@ -163,24 +164,24 @@ func (r Reconciler) findKey(ctx context.Context, declaration config.User) (*gara
 	if declaration.AccessKey == "" {
 		return r.keyByName(ctx, declaration.KeyName())
 	}
+
 	return retry(ctx, r.Logger, "get key", declaration.AccessKey, r.API.GetKey)
 }
 
 // missingKey returns a dry-run key.
-func (r Reconciler) missingKey(declaration config.User, logger *slog.Logger) *garage.Key {
+func (r Reconciler) missingKey(declaration config.User) *garage.Key {
+	action := "would create access key"
 	if declaration.AccessKey != "" {
-		logger.Info("would import access key",
-			"name", declaration.KeyName(),
-		)
-	} else {
-		logger.Info("would create access key",
-			"name", declaration.KeyName(),
-		)
+		action = "would import access key"
 	}
+	r.Logger.Info(action, "name", declaration.KeyName())
+
 	return &garage.Key{
 		AccessKeyID: declaration.AccessKey,
 		Name:        declaration.KeyName(),
-		Permissions: garage.KeyPermissions{CreateBucket: declaration.AllowCreateBucket},
+		Permissions: garage.KeyPermissions{
+			CreateBucket: declaration.AllowCreateBucket,
+		},
 	}
 }
 
@@ -188,19 +189,19 @@ func (r Reconciler) missingKey(declaration config.User, logger *slog.Logger) *ga
 func (r Reconciler) createKey(
 	ctx context.Context,
 	declaration config.User,
-	logger *slog.Logger,
 ) (*garage.Key, error) {
 	if declaration.AccessKey == "" {
-		logger.Info("creating access key",
+		r.Logger.Info("creating access key",
 			"name", declaration.KeyName(),
 		)
 
 		return retry(ctx, r.Logger, "create key", declaration.KeyName(), r.API.CreateKey)
 	}
 
-	logger.Info("importing access key",
+	r.Logger.Info("importing access key",
 		"name", declaration.KeyName(),
 	)
+
 	return retry(ctx, r.Logger, "import key", declaration, r.importKey)
 }
 
@@ -214,21 +215,22 @@ func (r Reconciler) updateKey(
 	ctx context.Context,
 	key *garage.Key,
 	declaration config.User,
-	logger *slog.Logger,
 ) (*garage.Key, error) {
 	if keyMatchesDeclaration(key, declaration) {
 		return key, nil
 	}
+
 	if r.DryRun {
-		logger.Info("would update access key",
+		r.Logger.Info("would update access key",
 			"name", declaration.KeyName(),
 		)
 		return key, nil
 	}
 
-	logger.Info("updating access key",
+	r.Logger.Info("updating access key",
 		"name", declaration.KeyName(),
 	)
+
 	change := keyUpdate{key: key, declaration: declaration}
 	if err := retryVoid(ctx, r.Logger, "update key", change, r.applyKeyUpdate); err != nil {
 		return nil, err
@@ -262,6 +264,7 @@ func (r Reconciler) keyByName(ctx context.Context, name string) (*garage.Key, er
 	if err != nil {
 		return nil, err
 	}
+
 	var match *garage.Key
 	for i := range keys {
 		if keys[i].Name != name {
@@ -272,6 +275,7 @@ func (r Reconciler) keyByName(ctx context.Context, name string) (*garage.Key, er
 		}
 		match = &keys[i]
 	}
+
 	return match, nil
 }
 
@@ -284,28 +288,30 @@ func (r Reconciler) listKeys(ctx context.Context, _ string) ([]garage.Key, error
 func (r Reconciler) ensureBucket(
 	ctx context.Context,
 	declaration string,
-	logger *slog.Logger,
 ) (*garage.Bucket, error) {
 	bucket, err := retry(ctx, r.Logger, "get bucket", declaration, r.API.GetBucket)
 	if err != nil {
 		return nil, err
 	}
+
 	if bucket != nil {
-		logger.Info(
+		r.Logger.Info(
 			"skipping bucket creation",
 			"name", declaration,
 			"reason", "already exists",
 		)
 		return bucket, nil
 	}
+
 	if r.DryRun {
-		logger.Info("would create bucket",
+		r.Logger.Info("would create bucket",
 			"name", declaration,
 		)
 
 		return &garage.Bucket{}, nil
 	}
-	logger.Info("creating bucket",
+
+	r.Logger.Info("creating bucket",
 		"name", declaration,
 	)
 
@@ -318,15 +324,15 @@ func (r Reconciler) ensureGrant(
 	bucket *garage.Bucket,
 	key *garage.Key,
 	declaration config.Grant,
-	logger *slog.Logger,
 ) error {
 	desired := garage.Permissions{
 		Read:  declaration.Read,
 		Write: declaration.Write,
 		Owner: declaration.Owner,
 	}
+
 	if grantSatisfied(bucket, key.AccessKeyID, desired) {
-		logger.Info(
+		r.Logger.Info(
 			"skipping bucket grant",
 			"bucket", declaration.Bucket,
 			"key", declaration.User,
@@ -336,7 +342,7 @@ func (r Reconciler) ensureGrant(
 	}
 
 	if r.DryRun {
-		logger.Info(
+		r.Logger.Info(
 			"would reconcile bucket grant",
 			"bucket", declaration.Bucket,
 			"key", declaration.User,
@@ -347,23 +353,45 @@ func (r Reconciler) ensureGrant(
 		return nil
 	}
 
-	logger.Info("granting bucket permissions",
+	r.Logger.Info("granting bucket permissions",
 		"bucket", declaration.Bucket,
 		"key", declaration.User,
 	)
-	if desired.Read || desired.Write || desired.Owner {
-		change := grantChange{bucketID: bucket.ID, accessKeyID: key.AccessKeyID, permissions: desired}
-		if err := retryVoid(ctx, r.Logger, "allow bucket key", change, r.allowBucketKey); err != nil {
-			return err
-		}
+
+	// Garage leaves false permissions unchanged, so an empty grant has no effect.
+	if desired == (garage.Permissions{}) {
+		return nil
 	}
-	return nil
+
+	change := grantChange{
+		bucketID:    bucket.ID,
+		accessKeyID: key.AccessKeyID,
+		permissions: desired,
+	}
+	return retryVoid(ctx, r.Logger, "allow bucket key", change, r.allowBucketKey)
 }
 
-// grantSatisfied reports whether bucket already grants desired permissions to accessKeyID.
+// grantSatisfied reports whether the access key has all requested bucket permissions.
 func grantSatisfied(bucket *garage.Bucket, accessKeyID string, desired garage.Permissions) bool {
 	current, found := bucket.KeyPermissions(accessKeyID)
-	return found && (!desired.Read || current.Read) && (!desired.Write || current.Write) && (!desired.Owner || current.Owner)
+	return found && hasPermissions(current, desired)
+}
+
+// hasPermissions reports whether current includes all desired permissions.
+func hasPermissions(current, desired garage.Permissions) bool {
+	if desired.Read && !current.Read {
+		return false
+	}
+
+	if desired.Write && !current.Write {
+		return false
+	}
+
+	if desired.Owner && !current.Owner {
+		return false
+	}
+
+	return true
 }
 
 // allowBucketKey applies allowed permissions.
@@ -388,9 +416,11 @@ func retry[Input, Output any](
 		if err == nil {
 			return result, nil
 		}
+
 		if !isRetryable(err) {
 			return zero, fmt.Errorf("%s: %w", operation, err)
 		}
+
 		delay := retryDelay(attempt)
 		logger.Warn(
 			"Garage Admin API request failed; retrying",
@@ -399,6 +429,7 @@ func retry[Input, Output any](
 			"retry_in", delay,
 			"error", err,
 		)
+
 		if err := wait(ctx, delay); err != nil {
 			return zero, err
 		}
@@ -413,26 +444,10 @@ func retryVoid[Input any](
 	input Input,
 	call func(context.Context, Input) error,
 ) error {
-	for attempt := 1; ; attempt++ {
-		err := call(ctx, input)
-		if err == nil {
-			return nil
-		}
-		if !isRetryable(err) {
-			return fmt.Errorf("%s: %w", operation, err)
-		}
-		delay := retryDelay(attempt)
-		logger.Warn(
-			"Garage Admin API request failed; retrying",
-			"operation", operation,
-			"attempt", attempt,
-			"retry_in", delay,
-			"error", err,
-		)
-		if err := wait(ctx, delay); err != nil {
-			return err
-		}
-	}
+	_, err := retry(ctx, logger, operation, input, func(ctx context.Context, value Input) (struct{}, error) {
+		return struct{}{}, call(ctx, value)
+	})
+	return err
 }
 
 // isRetryable reports whether err supports retrying.

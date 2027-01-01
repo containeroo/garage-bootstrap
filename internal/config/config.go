@@ -104,33 +104,41 @@ func (c Config) Validate() error {
 }
 
 // validatePolicies checks policy declarations and their bucket entries.
-func (c Config) validatePolicies() (map[string]struct{}, error) {
-	policies := make(map[string]struct{}, len(c.Policies))
+func (c Config) validatePolicies() (map[string]bool, error) {
+	policies := make(map[string]bool, len(c.Policies))
 
 	for i, policy := range c.Policies {
 		if policy.Name == "" {
 			return nil, fmt.Errorf("policies[%d]: name is required", i)
 		}
-		if _, exists := policies[policy.Name]; exists {
+		if policies[policy.Name] {
 			return nil, fmt.Errorf("policies[%d]: duplicate name %q", i, policy.Name)
 		}
 
-		policies[policy.Name] = struct{}{}
-		seen := make(map[string]struct{}, len(policy.Buckets))
-
-		for j, bucket := range policy.Buckets {
-			if !validBucketName(bucket.Name) {
-				return nil, fmt.Errorf("policies[%d].buckets[%d]: invalid bucket name %q", i, j, bucket.Name)
-			}
-			if _, exists := seen[bucket.Name]; exists {
-				return nil, fmt.Errorf("policies[%d].buckets[%d]: duplicate bucket %q", i, j, bucket.Name)
-			}
-
-			seen[bucket.Name] = struct{}{}
+		policies[policy.Name] = true
+		if err := policy.validateBuckets(i); err != nil {
+			return nil, err
 		}
 	}
 
 	return policies, nil
+}
+
+// validateBuckets checks aliases and rejects duplicates within this policy.
+func (policy Policy) validateBuckets(policyIndex int) error {
+	seen := make(map[string]bool, len(policy.Buckets))
+
+	for j, bucket := range policy.Buckets {
+		if !validBucketName(bucket.Name) {
+			return fmt.Errorf("policies[%d].buckets[%d]: invalid bucket name %q", policyIndex, j, bucket.Name)
+		}
+		if seen[bucket.Name] {
+			return fmt.Errorf("policies[%d].buckets[%d]: duplicate bucket %q", policyIndex, j, bucket.Name)
+		}
+
+		seen[bucket.Name] = true
+	}
+	return nil
 }
 
 // validBucketName reports whether name meets Garage's bucket alias rules.
@@ -149,12 +157,22 @@ func validBucketNameLength(name string) bool {
 
 // validBucketNameBoundary reports whether name starts and ends with valid characters.
 func validBucketNameBoundary(name string) bool {
-	return name[0] != '.' && name[0] != '-' && name[len(name)-1] != '.' && name[len(name)-1] != '-'
+	first := name[0]
+	last := name[len(name)-1]
+
+	return first != '.' && first != '-' &&
+		last != '.' && last != '-'
 }
 
-// reservedBucketName reports whether name uses a Garage-reserved prefix or suffix.
+// reservedBucketName reports whether name uses a reserved bucket naming pattern.
 func reservedBucketName(name string) bool {
-	return strings.HasPrefix(name, "xn--") || strings.Contains(name, ".xn--") || strings.HasSuffix(name, "-s3alias")
+	// Reserve the Punycode prefix at the start of any DNS label.
+	if strings.HasPrefix(name, "xn--") || strings.Contains(name, ".xn--") {
+		return true
+	}
+
+	// Reserve the suffix used by S3 Access Point aliases.
+	return strings.HasSuffix(name, "-s3alias")
 }
 
 // validBucketNameCharacters reports whether name contains only valid Garage alias characters.
@@ -175,12 +193,14 @@ func validBucketNameCharacter(character rune) bool {
 }
 
 // validateUsers checks user credentials, uniqueness, and policy references.
-func (c Config) validateUsers(policies map[string]struct{}) error {
-	users := make(map[string]struct{}, len(c.Users))
-	accessKeys := make(map[string]struct{}, len(c.Users))
+func (c Config) validateUsers(policies map[string]bool) error {
+	users := make(map[string]bool, len(c.Users))
+	accessKeys := make(map[string]bool, len(c.Users))
 
 	for i, user := range c.Users {
-		if (user.AccessKey == "") != (user.SecretKey == "") {
+		hasAccessKey := user.AccessKey != ""
+		hasSecretKey := user.SecretKey != ""
+		if hasAccessKey != hasSecretKey {
 			return fmt.Errorf("users[%d]: accessKey and secretKey must be provided together", i)
 		}
 
@@ -188,19 +208,20 @@ func (c Config) validateUsers(policies map[string]struct{}) error {
 		if name == "" {
 			return fmt.Errorf("users[%d]: name is required when accessKey and secretKey are omitted", i)
 		}
-		if _, exists := users[name]; exists {
+
+		if users[name] {
 			return fmt.Errorf("users[%d]: duplicate name %q", i, name)
 		}
-		users[name] = struct{}{}
+		users[name] = true
 
-		if user.AccessKey != "" {
-			if _, exists := accessKeys[user.AccessKey]; exists {
+		if hasAccessKey {
+			if accessKeys[user.AccessKey] {
 				return fmt.Errorf("users[%d]: duplicate accessKey %q", i, user.AccessKey)
 			}
-			accessKeys[user.AccessKey] = struct{}{}
+			accessKeys[user.AccessKey] = true
 		}
 
-		if _, exists := policies[user.Policy]; !exists {
+		if !policies[user.Policy] {
 			return fmt.Errorf("users[%d]: unknown policy %q", i, user.Policy)
 		}
 	}
@@ -208,42 +229,57 @@ func (c Config) validateUsers(policies map[string]struct{}) error {
 	return nil
 }
 
-// Buckets returns the unique bucket aliases declared by policies.
-// The policy and bucket declaration order determines the result order.
+// Buckets returns unique bucket aliases in declaration order.
 func (c Config) Buckets() []string {
-	seen := make(map[string]struct{})
+	seen := make(map[string]bool)
 	buckets := make([]string, 0)
+
 	for _, policy := range c.Policies {
 		for _, bucket := range policy.Buckets {
-			if _, exists := seen[bucket.Name]; exists {
+			if seen[bucket.Name] {
 				continue
 			}
-			seen[bucket.Name] = struct{}{}
+
+			seen[bucket.Name] = true
 			buckets = append(buckets, bucket.Name)
 		}
 	}
+
 	return buckets
 }
 
-// Grants resolves only the permissions explicitly declared by each user's policy.
-// The input slice order determines reconciliation order.
+// Grants returns explicitly declared grants in user and bucket declaration order.
 func (c Config) Grants() []Grant {
+	policies := c.policyBuckets()
+	grants := make([]Grant, 0)
+
+	for _, user := range c.Users {
+		for _, bucket := range policies[user.Policy] {
+			grants = append(grants, bucket.grant(user.KeyName()))
+		}
+	}
+
+	return grants
+}
+
+// policyBuckets indexes bucket permissions by policy name.
+func (c Config) policyBuckets() map[string][]PolicyBucket {
 	policies := make(map[string][]PolicyBucket, len(c.Policies))
+
 	for _, policy := range c.Policies {
 		policies[policy.Name] = policy.Buckets
 	}
 
-	grants := make([]Grant, 0)
-	for _, user := range c.Users {
-		for _, permissions := range policies[user.Policy] {
-			grants = append(grants, Grant{
-				Bucket: permissions.Name,
-				User:   user.KeyName(),
-				Read:   permissions.Read,
-				Write:  permissions.Write,
-				Owner:  permissions.Owner,
-			})
-		}
+	return policies
+}
+
+// grant returns the bucket permissions granted to the given user.
+func (b PolicyBucket) grant(user string) Grant {
+	return Grant{
+		Bucket: b.Name,
+		User:   user,
+		Read:   b.Read,
+		Write:  b.Write,
+		Owner:  b.Owner,
 	}
-	return grants
 }

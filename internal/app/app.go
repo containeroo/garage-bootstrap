@@ -51,6 +51,7 @@ func Run(
 		setupLogger.Error("failed to load configuration", "error", err)
 		return err
 	}
+
 	setupLogger.Info(
 		"configuration loaded",
 		"users", len(cfg.Users),
@@ -64,21 +65,21 @@ func Run(
 	ctx, stop := grace.SignalContext(ctx)
 	defer stop()
 
-	reconcile := reconcile.Reconciler{
+	reconciler := reconcile.Reconciler{
 		API:    client,
 		Config: cfg,
 		Logger: logger,
 		DryRun: flags.DryRun,
 	}
 	setupLogger.Info("starting reconciliation")
-	if err := reconcile.Run(ctx); err != nil {
+	if err := reconciler.Run(ctx); err != nil {
 		setupLogger.Error("failed to reconcile configuration", "error", err)
 		return err
 	}
 
 	logger.Info("reconciliation complete")
 
-	// Construct both HTTP handlers and run their listeners until shutdown.
+	// Expose health checks only after reconciliation succeeds.
 	handler := server.ManagementHandler()
 	if err := grace.Run(ctx, flags.ListenAddress, handler, logger); err != nil {
 		setupLogger.Error("failed to serve management API", "error", err)

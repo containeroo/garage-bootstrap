@@ -1,4 +1,4 @@
-// Package flags parses garage-bootstrap command-line flags and environment.
+// Package cli parses garage-bootstrap command-line flags and environment.
 package cli
 
 import (
@@ -66,7 +66,8 @@ func Parse(args []string, version string) (flags Flags, err error) {
 
 // validAdminURL validates an Admin API endpoint.
 func validAdminURL(value *url.URL) error {
-	if (value.Scheme != "http" && value.Scheme != "https") || value.Host == "" {
+	isHTTP := value.Scheme == "http" || value.Scheme == "https"
+	if !isHTTP || value.Host == "" {
 		return fmt.Errorf("must be an absolute HTTP(S) URL")
 	}
 	return nil
