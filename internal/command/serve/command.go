@@ -11,6 +11,7 @@ import (
 
 	"github.com/gi8lino/garage-bootstrap/internal/app"
 	"github.com/gi8lino/garage-bootstrap/internal/command/appflags"
+	"github.com/gi8lino/garage-bootstrap/internal/reconcile"
 	"github.com/gi8lino/garage-bootstrap/internal/server"
 )
 
@@ -23,7 +24,7 @@ func Register(root *tinyflags.Command, path *string, logger *slog.Logger) {
 	address := registerListenAddress(cmd)
 
 	cmd.Run(func(ctx context.Context) error {
-		if err := app.Reconcile(ctx, *path, admin, logger.With("command", cmd.Name()), false); err != nil {
+		if err := app.Reconcile(ctx, *path, admin, logger.With("command", cmd.Name()), reconcile.Apply); err != nil {
 			return err
 		}
 

@@ -25,7 +25,7 @@ type Admin struct {
 }
 
 // Reconcile loads the configuration and applies or previews the requested changes.
-func Reconcile(ctx context.Context, path string, flags *Admin, logger *slog.Logger, dryRun bool) error {
+func Reconcile(ctx context.Context, path string, flags *Admin, logger *slog.Logger, mode reconcile.Mode) error {
 	setupLogger := logger.With("component", "setup")
 	setupLogger.Info("starting garage bootstrap", "config", path)
 
@@ -51,7 +51,7 @@ func Reconcile(ctx context.Context, path string, flags *Admin, logger *slog.Logg
 		API:    client,
 		Config: cfg,
 		Logger: logger,
-		DryRun: dryRun,
+		Mode:   mode,
 	}
 
 	if err := reconciler.Run(ctx); err != nil {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
@@ -40,6 +41,7 @@ func newFakeAPI() *fakeAPI {
 
 func newReconciler(api *fakeAPI, cfg config.Config) Reconciler {
 	return Reconciler{
+		Mode:   Apply,
 		API:    api,
 		Config: cfg,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -135,6 +137,14 @@ func (f *fakeAPI) AllowBucketKey(_ context.Context, bucketID, keyID string, p ga
 
 func TestRun(t *testing.T) {
 	t.Parallel()
+
+	t.Run("requires a mode before contacting Garage", func(t *testing.T) {
+		t.Parallel()
+		api := newFakeAPI()
+		r := Reconciler{API: api, Logger: slog.New(slog.DiscardHandler)}
+		require.ErrorContains(t, r.Run(t.Context()), "mode")
+		assert.Zero(t, api.calls)
+	})
 
 	t.Run("reconciles explicit policy grants", func(t *testing.T) {
 		t.Parallel()
@@ -366,7 +376,7 @@ func TestRun(t *testing.T) {
 		assert.Zero(t, api.calls)
 	})
 
-	t.Run("dry run does not mutate Garage", func(t *testing.T) {
+	t.Run("plan does not mutate Garage", func(t *testing.T) {
 		t.Parallel()
 
 		api := newFakeAPI()
@@ -391,7 +401,7 @@ func TestRun(t *testing.T) {
 			},
 		}
 		r := newReconciler(api, cfg)
-		r.DryRun = true
+		r.Mode = Plan
 
 		err := r.Run(context.Background())
 
@@ -436,5 +446,26 @@ func TestRetryVoid(t *testing.T) {
 
 		require.ErrorIs(t, err, failure)
 		assert.ErrorContains(t, err, "update key:")
+	})
+}
+
+func TestRetryDelay(t *testing.T) {
+	t.Parallel()
+
+	t.Run("starts at 100 milliseconds", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 100*time.Millisecond, retryDelay(1))
+	})
+
+	t.Run("doubles after each failure", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 400*time.Millisecond, retryDelay(3))
+		assert.Equal(t, 800*time.Millisecond, retryDelay(4))
+	})
+
+	t.Run("stays capped at one second", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, time.Second, retryDelay(5))
+		assert.Equal(t, time.Second, retryDelay(1000))
 	})
 }

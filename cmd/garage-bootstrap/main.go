@@ -8,12 +8,8 @@ import (
 	"github.com/gi8lino/garage-bootstrap/internal/cli"
 )
 
-var (
-	// Version is the release tag supplied at build time.
-	Version string = "dev"
-	// Commit identifies the source revision used for the build.
-	Commit string = "none"
-)
+// Version is the release tag supplied at build time.
+var Version = "dev"
 
 // main exits with a nonzero status when bootstrap fails.
 func main() {

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/gi8lino/garage-bootstrap/internal/backoff"
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
 )
@@ -25,7 +24,17 @@ type AdminAPI interface {
 	AllowBucketKey(context.Context, string, string, garage.Permissions) error
 }
 
-// Reconciler converges Garage administrative state.
+// Mode determines whether reconciliation can write to Garage.
+type Mode uint8
+
+const (
+	// Apply creates missing resources and grants permissions.
+	Apply Mode = iota + 1
+	// Plan reports changes without sending writes.
+	Plan
+)
+
+// Reconciler applies or previews the configured Garage resources.
 type Reconciler struct {
 	// API manages Garage resources.
 	API AdminAPI
@@ -33,8 +42,8 @@ type Reconciler struct {
 	Config config.Config
 	// Logger records reconciliation work.
 	Logger *slog.Logger
-	// DryRun reports changes without applying them.
-	DryRun bool
+	// Mode must be selected before contacting Garage.
+	Mode Mode
 }
 
 // keyUpdate identifies a key update.
@@ -57,6 +66,10 @@ type grantChange struct {
 
 // Run reconciles configured keys, buckets, and grants.
 func (r Reconciler) Run(ctx context.Context) error {
+	if r.Mode != Apply && r.Mode != Plan {
+		return errors.New("reconciliation requires apply or plan mode")
+	}
+
 	if err := r.Config.Validate(); err != nil {
 		return fmt.Errorf("validate configuration: %w", err)
 	}
@@ -147,7 +160,7 @@ func (r Reconciler) ensureKey(
 	}
 
 	if key == nil {
-		if r.DryRun {
+		if r.Mode == Plan {
 			return r.missingKey(declaration), nil
 		}
 		key, err = r.createKey(ctx, declaration)
@@ -168,7 +181,7 @@ func (r Reconciler) findKey(ctx context.Context, declaration config.User) (*gara
 	return retry(ctx, r.Logger, "get key", declaration.AccessKey, r.API.GetKey)
 }
 
-// missingKey returns a dry-run key.
+// missingKey lets plan preview grants for a key that does not exist yet.
 func (r Reconciler) missingKey(declaration config.User) *garage.Key {
 	action := "would create access key"
 	if declaration.AccessKey != "" {
@@ -220,7 +233,7 @@ func (r Reconciler) updateKey(
 		return key, nil
 	}
 
-	if r.DryRun {
+	if r.Mode == Plan {
 		r.Logger.Info("would update access key",
 			"name", declaration.KeyName(),
 		)
@@ -303,7 +316,7 @@ func (r Reconciler) ensureBucket(
 		return bucket, nil
 	}
 
-	if r.DryRun {
+	if r.Mode == Plan {
 		r.Logger.Info("would create bucket",
 			"name", declaration,
 		)
@@ -341,7 +354,7 @@ func (r Reconciler) ensureGrant(
 		return nil
 	}
 
-	if r.DryRun {
+	if r.Mode == Plan {
 		r.Logger.Info(
 			"would reconcile bucket grant",
 			"bucket", declaration.Bucket,
@@ -458,7 +471,13 @@ func isRetryable(err error) bool {
 
 // retryDelay returns the capped exponential delay for attempt.
 func retryDelay(attempt int) time.Duration {
-	return backoff.NextInterval(backoff.ModeExponential, 100*time.Millisecond, attempt, time.Second)
+	const limit = time.Second
+	delay := 100 * time.Millisecond
+	for attempt > 1 && delay < limit {
+		delay *= 2
+		attempt--
+	}
+	return min(delay, limit)
 }
 
 // wait waits for delay or context cancellation.

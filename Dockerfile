@@ -6,8 +6,7 @@ FROM golang:1.27 AS prep
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
-ARG COMMIT=none
-ARG LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}"
+ARG LDFLAGS="-s -w -X main.Version=${VERSION}"
 
 ENV CGO_ENABLED=0
 

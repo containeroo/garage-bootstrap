@@ -16,7 +16,6 @@ builds:
     ldflags:
       - -s -w
       - -X main.Version={{ .Tag }}
-      - -X main.Commit={{ .FullCommit }}
 
 dockers_v2:
   - id: garage-bootstrap
