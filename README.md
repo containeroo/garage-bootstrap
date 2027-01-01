@@ -18,6 +18,26 @@ garage-bootstrap apply --config=bootstrap.yaml --admin-url=http://garage-admin:3
 garage-bootstrap serve --config=bootstrap.yaml --admin-url=http://garage-admin:3903
 ```
 
+## Retries
+
+`serve`, `apply`, and `plan` retry transport errors, HTTP 429, and HTTP 5xx. Other API errors fail immediately. Each request has its own attempt limit. Set `--retry-max-attempts=1` to disable retries.
+
+| Flag                   | Environment variable                   | Default       |
+| ---------------------- | -------------------------------------- | ------------- |
+| `--retry-strategy`     | `GARAGE_BOOTSTRAP__RETRY_STRATEGY`     | `exponential` |
+| `--retry-interval`     | `GARAGE_BOOTSTRAP__RETRY_INTERVAL`     | `1s`          |
+| `--retry-max-interval` | `GARAGE_BOOTSTRAP__RETRY_MAX_INTERVAL` | `5m`          |
+| `--retry-max-attempts` | `GARAGE_BOOTSTRAP__RETRY_MAX_ATTEMPTS` | `9`           |
+
+`exponential` doubles the initial interval up to the maximum. Nine attempts include the first request and eight waits of 1s, 2s, 4s, 8s, 16s, 32s, 64s, and 128s. These waits total 4m 15s, excluding request time.
+
+`linear` waits the same interval after each failure. Both intervals must be positive, and the maximum must be at least the initial interval.
+
+```sh
+garage-bootstrap apply --config=bootstrap.yaml --admin-url=http://garage-admin:3903 \
+  --retry-strategy=linear --retry-interval=10s --retry-max-attempts=4
+```
+
 ## Configuration
 
 Every command requires `--config`. Only `serve` accepts `--listen-address`. The three commands that contact Garage require `--admin-url` and accept `--admin-token` and `--request-timeout`.
@@ -73,7 +93,7 @@ cd deploy
 docker compose up -d --build
 ```
 
-Garage may start after bootstrap. Bootstrap retries transient Admin API failures with capped exponential backoff and exposes health only after reconciliation succeeds. The Compose example uses `http://host.docker.internal:3903`; change the URL in `deploy/compose.yaml` if needed. Health is available at `http://127.0.0.1:8080/healthz`.
+The health endpoint becomes available after reconciliation succeeds. The Compose example uses `http://host.docker.internal:3903`; change the URL in `deploy/compose.yaml` if needed. Health is available at `http://127.0.0.1:8080/healthz`.
 
 ## License
 

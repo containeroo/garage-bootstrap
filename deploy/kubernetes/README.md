@@ -1,6 +1,6 @@
 # Kubernetes
 
-This example runs garage-bootstrap as a single-replica Deployment. It reconciles once on startup and serves `/healthz` on port 8080 afterward. If Garage's **Admin API** is not available yet, bootstrap retries with capped exponential backoff.
+This example runs garage-bootstrap as a single-replica Deployment. It reconciles once on startup and serves `/healthz` on port 8080 afterward. The startup probe allows about 10 minutes for reconciliation. One request can take up to about 5m 45s with the default timeout and [retry schedule](../../README.md#retries). Increase the probe budget if you increase retry delays or several requests may need retries. Kubernetes restarts the container if it exits with an error.
 
 ## Deploy
 
@@ -21,7 +21,7 @@ kubectl -n garage rollout status deployment/garage-bootstrap
 
 ## Running as a Job
 
-For a Job, replace `serve` with `apply` in the container arguments, omit the HTTP probes, and set the Pod restart policy to `Never`. The process exits with status 0 on success and 1 on configuration errors or permanent API failures. Transient failures still retry. Set the Job’s `spec.activeDeadlineSeconds` to bound the total runtime.
+For a Job, replace `serve` with `apply` in the container arguments, omit the HTTP probes, and set the Pod restart policy to `Never`. The process exits with status 0 on success and 1 on configuration errors or API failures, including exhausted retries. Set `spec.backoffLimit: 0` to prevent the Job controller from starting another Pod after a failure. Set the Job’s `spec.activeDeadlineSeconds` to bound the total runtime.
 
 Keep the Deployment and use `serve` if you use Reloader to apply Secret changes. A completed Job requires a new run to pick up changes.
 

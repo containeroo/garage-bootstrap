@@ -9,6 +9,7 @@ import (
 
 	"github.com/containeroo/tinyflags"
 
+	"github.com/gi8lino/garage-bootstrap/internal/backoff"
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
 	"github.com/gi8lino/garage-bootstrap/internal/reconcile"
@@ -22,6 +23,8 @@ type Admin struct {
 	AdminToken tinyflags.Secret
 	// RequestTimeout bounds each HTTP request.
 	RequestTimeout time.Duration
+	// Retry limits transient failures for each API operation.
+	Retry backoff.Policy
 }
 
 // Reconcile loads the configuration and applies or previews the requested changes.
@@ -52,6 +55,7 @@ func Reconcile(ctx context.Context, path string, flags *Admin, logger *slog.Logg
 		Config: cfg,
 		Logger: logger,
 		Mode:   mode,
+		Retry:  flags.Retry,
 	}
 
 	if err := reconciler.Run(ctx); err != nil {

@@ -47,7 +47,7 @@ spec:
               path: /healthz
               port: health
             periodSeconds: 5
-            failureThreshold: 60
+            failureThreshold: 120
           readinessProbe:
             httpGet:
               path: /healthz

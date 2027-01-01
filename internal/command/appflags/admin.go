@@ -9,6 +9,7 @@ import (
 	"github.com/containeroo/tinyflags"
 
 	"github.com/gi8lino/garage-bootstrap/internal/app"
+	"github.com/gi8lino/garage-bootstrap/internal/backoff"
 )
 
 // RegisterAdmin binds the connection settings to a single command.
@@ -21,6 +22,7 @@ func RegisterAdmin(cmd *tinyflags.Command) *app.Admin {
 	cmd.DurationVar(&flags.RequestTimeout, "request-timeout", 10*time.Second, "timeout for one Admin API request").
 		Validate(tinyflags.Positive[time.Duration]())
 
+	registerRetryFlags(cmd, &flags.Retry)
 	return flags
 }
 
@@ -31,4 +33,19 @@ func validAdminURL(value *url.URL) error {
 		return fmt.Errorf("must be an absolute HTTP(S) URL")
 	}
 	return nil
+}
+
+// registerRetryFlags binds the retry policy for commands that contact Garage.
+func registerRetryFlags(cmd *tinyflags.Command, policy *backoff.Policy) {
+	defaults := backoff.Default()
+	tinyflags.EnumVar(
+		cmd.FlagSet, &policy.Strategy, "retry-strategy", defaults.Strategy,
+		"retry delay strategy", backoff.Exponential, backoff.Linear,
+	)
+	cmd.DurationVar(&policy.Interval, "retry-interval", defaults.Interval, "initial delay between attempts").
+		Validate(tinyflags.Positive[time.Duration]())
+	cmd.DurationVar(&policy.MaxInterval, "retry-max-interval", defaults.MaxInterval, "maximum delay between attempts").
+		Validate(tinyflags.Positive[time.Duration]())
+	cmd.IntVar(&policy.MaxAttempts, "retry-max-attempts", defaults.MaxAttempts, "maximum attempts including the first request").
+		Validate(tinyflags.Positive[int]())
 }

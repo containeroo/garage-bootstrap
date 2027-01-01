@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/gi8lino/garage-bootstrap/internal/backoff"
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
 	"github.com/stretchr/testify/assert"
@@ -41,6 +43,7 @@ func newFakeAPI() *fakeAPI {
 
 func newReconciler(api *fakeAPI, cfg config.Config) Reconciler {
 	return Reconciler{
+		Retry:  backoff.Default(),
 		Mode:   Apply,
 		API:    api,
 		Config: cfg,
@@ -419,18 +422,20 @@ func TestRetryVoid(t *testing.T) {
 	t.Run("retries a transient failure with the same input", func(t *testing.T) {
 		t.Parallel()
 
-		attempts := 0
-		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), "update key", "key-id", func(_ context.Context, id string) error {
-			attempts++
-			assert.Equal(t, "key-id", id)
-			if attempts == 1 {
-				return &garage.APIError{Status: http.StatusServiceUnavailable}
-			}
-			return nil
-		})
+		synctest.Test(t, func(t *testing.T) {
+			attempts := 0
+			err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), backoff.Default(), "update key", "key-id", func(_ context.Context, id string) error {
+				attempts++
+				assert.Equal(t, "key-id", id)
+				if attempts == 1 {
+					return &garage.APIError{Status: http.StatusServiceUnavailable}
+				}
+				return nil
+			})
 
-		require.NoError(t, err)
-		assert.Equal(t, 2, attempts)
+			require.NoError(t, err)
+			assert.Equal(t, 2, attempts)
+		})
 	})
 
 	t.Run("wraps a permanent failure without retrying", func(t *testing.T) {
@@ -438,7 +443,7 @@ func TestRetryVoid(t *testing.T) {
 
 		attempts := 0
 		failure := &garage.APIError{Status: http.StatusForbidden}
-		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), "update key", "key-id", func(_ context.Context, _ string) error {
+		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), backoff.Default(), "update key", "key-id", func(_ context.Context, _ string) error {
 			attempts++
 			require.Equal(t, 1, attempts)
 			return failure
@@ -449,23 +454,96 @@ func TestRetryVoid(t *testing.T) {
 	})
 }
 
-func TestRetryDelay(t *testing.T) {
+func TestRetry(t *testing.T) {
 	t.Parallel()
 
-	t.Run("starts at 100 milliseconds", func(t *testing.T) {
+	t.Run("returns the last error immediately after nine failed attempts", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, 100*time.Millisecond, retryDelay(1))
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			var calls []time.Duration
+			var last *garage.APIError
+			err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), backoff.Default(), "update key", "id", func(context.Context, string) error {
+				calls = append(calls, time.Since(start))
+				require.LessOrEqual(t, len(calls), 9)
+				last = &garage.APIError{Status: http.StatusServiceUnavailable}
+				return last
+			})
+			require.ErrorIs(t, err, last)
+			assert.ErrorContains(t, err, "update key failed after 9 attempts")
+			assert.Equal(t, []time.Duration{
+				0, time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second,
+				31 * time.Second, 63 * time.Second, 127 * time.Second, 255 * time.Second,
+			}, calls)
+			assert.Equal(t, 255*time.Second, time.Since(start))
+		})
 	})
 
-	t.Run("doubles after each failure", func(t *testing.T) {
+	t.Run("accepts success on the final attempt", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, 400*time.Millisecond, retryDelay(3))
-		assert.Equal(t, 800*time.Millisecond, retryDelay(4))
+		synctest.Test(t, func(t *testing.T) {
+			attempts := 0
+			result, err := retry(t.Context(), slog.New(slog.DiscardHandler), backoff.Default(), "get key", "id", func(context.Context, string) (string, error) {
+				attempts++
+				if attempts < 9 {
+					return "", &garage.APIError{Status: http.StatusTooManyRequests}
+				}
+				return "found", nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "found", result)
+			assert.Equal(t, 9, attempts)
+		})
 	})
 
-	t.Run("stays capped at one second", func(t *testing.T) {
+	t.Run("cancellation interrupts the last wait", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, time.Second, retryDelay(5))
-		assert.Equal(t, time.Second, retryDelay(1000))
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+			defer cancel()
+			attempts := 0
+			err := retryVoid(ctx, slog.New(slog.DiscardHandler), backoff.Default(), "update key", "id", func(context.Context, string) error {
+				attempts++
+				return &garage.APIError{Status: http.StatusServiceUnavailable}
+			})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Equal(t, 8, attempts)
+		})
+	})
+}
+
+func TestRetryPolicy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("linear retries use fixed intervals", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			policy := backoff.Default()
+			policy.Strategy = backoff.Linear
+			policy.Interval = 10 * time.Second
+			policy.MaxAttempts = 4
+			start := time.Now()
+			var calls []time.Duration
+			err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), policy, "update key", "id", func(context.Context, string) error {
+				calls = append(calls, time.Since(start))
+				return &garage.APIError{Status: http.StatusServiceUnavailable}
+			})
+			require.ErrorContains(t, err, "4 attempts")
+			assert.Equal(t, []time.Duration{0, 10 * time.Second, 20 * time.Second, 30 * time.Second}, calls)
+		})
+	})
+
+	t.Run("one attempt disables retries", func(t *testing.T) {
+		t.Parallel()
+		policy := backoff.Default()
+		policy.MaxAttempts = 1
+		attempts := 0
+		failure := &garage.APIError{Status: http.StatusServiceUnavailable}
+		err := retryVoid(t.Context(), slog.New(slog.DiscardHandler), policy, "update key", "id", func(context.Context, string) error {
+			attempts++
+			return failure
+		})
+		require.ErrorIs(t, err, failure)
+		assert.Equal(t, 1, attempts)
 	})
 }

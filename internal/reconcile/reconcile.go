@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/gi8lino/garage-bootstrap/internal/backoff"
 	"github.com/gi8lino/garage-bootstrap/internal/config"
 	"github.com/gi8lino/garage-bootstrap/internal/garage"
 )
@@ -44,6 +45,8 @@ type Reconciler struct {
 	Logger *slog.Logger
 	// Mode must be selected before contacting Garage.
 	Mode Mode
+	// Retry applies independently to each API call.
+	Retry backoff.Policy
 }
 
 // keyUpdate identifies a key update.
@@ -68,6 +71,10 @@ type grantChange struct {
 func (r Reconciler) Run(ctx context.Context) error {
 	if r.Mode != Apply && r.Mode != Plan {
 		return errors.New("reconciliation requires apply or plan mode")
+	}
+
+	if err := r.Retry.Validate(); err != nil {
+		return err
 	}
 
 	if err := r.Config.Validate(); err != nil {
@@ -178,7 +185,7 @@ func (r Reconciler) findKey(ctx context.Context, declaration config.User) (*gara
 		return r.keyByName(ctx, declaration.KeyName())
 	}
 
-	return retry(ctx, r.Logger, "get key", declaration.AccessKey, r.API.GetKey)
+	return retry(ctx, r.Logger, r.Retry, "get key", declaration.AccessKey, r.API.GetKey)
 }
 
 // missingKey lets plan preview grants for a key that does not exist yet.
@@ -208,14 +215,14 @@ func (r Reconciler) createKey(
 			"name", declaration.KeyName(),
 		)
 
-		return retry(ctx, r.Logger, "create key", declaration.KeyName(), r.API.CreateKey)
+		return retry(ctx, r.Logger, r.Retry, "create key", declaration.KeyName(), r.API.CreateKey)
 	}
 
 	r.Logger.Info("importing access key",
 		"name", declaration.KeyName(),
 	)
 
-	return retry(ctx, r.Logger, "import key", declaration, r.importKey)
+	return retry(ctx, r.Logger, r.Retry, "import key", declaration, r.importKey)
 }
 
 // importKey imports a configured key.
@@ -245,7 +252,7 @@ func (r Reconciler) updateKey(
 	)
 
 	change := keyUpdate{key: key, declaration: declaration}
-	if err := retryVoid(ctx, r.Logger, "update key", change, r.applyKeyUpdate); err != nil {
+	if err := retryVoid(ctx, r.Logger, r.Retry, "update key", change, r.applyKeyUpdate); err != nil {
 		return nil, err
 	}
 
@@ -273,7 +280,7 @@ func (r Reconciler) applyKeyUpdate(ctx context.Context, change keyUpdate) error 
 
 // keyByName finds exactly one named key.
 func (r Reconciler) keyByName(ctx context.Context, name string) (*garage.Key, error) {
-	keys, err := retry(ctx, r.Logger, "list keys", name, r.listKeys)
+	keys, err := retry(ctx, r.Logger, r.Retry, "list keys", name, r.listKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +309,7 @@ func (r Reconciler) ensureBucket(
 	ctx context.Context,
 	declaration string,
 ) (*garage.Bucket, error) {
-	bucket, err := retry(ctx, r.Logger, "get bucket", declaration, r.API.GetBucket)
+	bucket, err := retry(ctx, r.Logger, r.Retry, "get bucket", declaration, r.API.GetBucket)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +335,7 @@ func (r Reconciler) ensureBucket(
 		"name", declaration,
 	)
 
-	return retry(ctx, r.Logger, "create bucket", declaration, r.API.CreateBucket)
+	return retry(ctx, r.Logger, r.Retry, "create bucket", declaration, r.API.CreateBucket)
 }
 
 // ensureGrant reconciles one grant.
@@ -381,7 +388,7 @@ func (r Reconciler) ensureGrant(
 		accessKeyID: key.AccessKeyID,
 		permissions: desired,
 	}
-	return retryVoid(ctx, r.Logger, "allow bucket key", change, r.allowBucketKey)
+	return retryVoid(ctx, r.Logger, r.Retry, "allow bucket key", change, r.allowBucketKey)
 }
 
 // grantSatisfied reports whether the access key has all requested bucket permissions.
@@ -415,26 +422,35 @@ func (r Reconciler) allowBucketKey(ctx context.Context, change grantChange) erro
 // retryable reports whether an error can be retried.
 type retryable interface{ Retryable() bool }
 
-// retry retries a transient Admin API call until context cancellation.
+// retry returns the last API error when the retry schedule is exhausted.
 func retry[Input, Output any](
 	ctx context.Context,
 	logger *slog.Logger,
+	policy backoff.Policy,
 	operation string,
 	input Input,
 	call func(context.Context, Input) (Output, error),
 ) (Output, error) {
 	var zero Output
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+
 		result, err := call(ctx, input)
 		if err == nil {
 			return result, nil
 		}
 
-		if !isRetryable(err) {
+		if !isRetryable(err) || policy.MaxAttempts == 1 {
 			return zero, fmt.Errorf("%s: %w", operation, err)
 		}
 
-		delay := retryDelay(attempt)
+		if attempt >= policy.MaxAttempts {
+			return zero, fmt.Errorf("%s failed after %d attempts: %w", operation, attempt, err)
+		}
+
+		delay := policy.Delay(attempt)
 		logger.Warn(
 			"Garage Admin API request failed; retrying",
 			"operation", operation,
@@ -449,15 +465,16 @@ func retry[Input, Output any](
 	}
 }
 
-// retryVoid retries a transient Admin API call until context cancellation.
+// retryVoid adapts API calls that return only an error to retry.
 func retryVoid[Input any](
 	ctx context.Context,
 	logger *slog.Logger,
+	policy backoff.Policy,
 	operation string,
 	input Input,
 	call func(context.Context, Input) error,
 ) error {
-	_, err := retry(ctx, logger, operation, input, func(ctx context.Context, value Input) (struct{}, error) {
+	_, err := retry(ctx, logger, policy, operation, input, func(ctx context.Context, value Input) (struct{}, error) {
 		return struct{}{}, call(ctx, value)
 	})
 	return err
@@ -467,17 +484,6 @@ func retryVoid[Input any](
 func isRetryable(err error) bool {
 	var retriable retryable
 	return errors.As(err, &retriable) && retriable.Retryable()
-}
-
-// retryDelay returns the capped exponential delay for attempt.
-func retryDelay(attempt int) time.Duration {
-	const limit = time.Second
-	delay := 100 * time.Millisecond
-	for attempt > 1 && delay < limit {
-		delay *= 2
-		attempt--
-	}
-	return min(delay, limit)
 }
 
 // wait waits for delay or context cancellation.
